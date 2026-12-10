@@ -102,3 +102,16 @@ class SyncCitingPapersTests(TestCase):
     def test_unknown_source_raises_value_error(self):
         with self.assertRaises(ValueError):
             sync_citing_papers(source='unknown', skip_thumbnails=True)
+
+    def test_refetch_keeps_highest_citation_count(self):
+        existing = PaperFactory(doi='10.1000/paper.1', citation_count=20)
+
+        stats_lower = self._sync_with(mock.Mock(return_value=[_paper_data(1, citation_count=12)]))
+        existing.refresh_from_db()
+        self.assertEqual(existing.citation_count, 20)
+        self.assertEqual(stats_lower['updated'], 0)
+
+        stats_higher = self._sync_with(mock.Mock(return_value=[_paper_data(1, citation_count=35)]))
+        existing.refresh_from_db()
+        self.assertEqual(existing.citation_count, 35)
+        self.assertEqual(stats_higher['updated'], 1)

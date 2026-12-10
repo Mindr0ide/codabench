@@ -6,6 +6,7 @@ from requests.exceptions import HTTPError
 
 from papers.fetchers.exceptions import PartialFetchError
 from papers.fetchers.openalex_fetcher import fetch_openalex_papers, parse_openalex_work
+from papers.fetchers.semantic_scholar_fetcher import fetch_semantic_scholar_papers, parse_semantic_scholar_paper
 from papers.fetchers.thumbnails import generate_pdf_thumbnail
 
 
@@ -124,3 +125,66 @@ class PdfThumbnailTests(TestCase):
         mock_get.return_value = resp
 
         self.assertIsNone(generate_pdf_thumbnail('https://example.org/paper.pdf'))
+
+
+def _s2_paper(n, **overrides):
+    paper = {
+        'title': f'S2 Paper {n}',
+        'authors': [{'name': 'Alice Smith'}, {'name': 'Bob Jones'}],
+        'venue': 'NeurIPS',
+        'publicationDate': '2025-06-01',
+        'citationCount': n * 5,
+        'externalIds': {'DOI': f'10.1234/S2.{n}'},
+        'url': f'https://www.semanticscholar.org/paper/{n}',
+        'openAccessPdf': {'url': f'https://example.org/s2/{n}.pdf'},
+    }
+    paper.update(overrides)
+    return paper
+
+
+class FetchSemanticScholarPapersTests(TestCase):
+    def test_parse_semantic_scholar_paper(self):
+        parsed = parse_semantic_scholar_paper(_s2_paper(1))
+        self.assertEqual(parsed, {
+            'doi': '10.1234/s2.1',
+            'title': 'S2 Paper 1',
+            'authors': 'Alice Smith, Bob Jones',
+            'venue': 'NeurIPS',
+            'publication_date': datetime.date(2025, 6, 1),
+            'citation_count': 5,
+            'url': 'https://www.semanticscholar.org/paper/1',
+            'pdf_url': 'https://example.org/s2/1.pdf',
+        })
+
+    def test_parse_builds_canonical_arxiv_doi_and_skips_missing_doi(self):
+        arxiv_paper = _s2_paper(1, externalIds={'ArXiv': '2611.22380'})
+        self.assertEqual(parse_semantic_scholar_paper(arxiv_paper)['doi'], '10.48550/arxiv.2611.22380')
+        self.assertIsNone(parse_semantic_scholar_paper(_s2_paper(1, externalIds={})))
+        self.assertIsNone(parse_semantic_scholar_paper(_s2_paper(1, title='   ')))
+
+    @mock.patch('papers.fetchers.semantic_scholar_fetcher.requests.Session')
+    def test_offset_pagination(self, mock_session_cls):
+        session = mock_session_cls.return_value
+        session.get.side_effect = [
+            _mock_response({'data': [{'citingPaper': _s2_paper(1)}], 'next': 1}),
+            _mock_response({'data': [{'citingPaper': _s2_paper(2)}]}),
+        ]
+
+        papers = fetch_semantic_scholar_papers('10.1016/j.patter.2022.100543')
+
+        self.assertEqual([p['doi'] for p in papers], ['10.1234/s2.1', '10.1234/s2.2'])
+        self.assertEqual(session.get.call_count, 2)
+
+    @mock.patch('papers.fetchers.semantic_scholar_fetcher.requests.Session')
+    def test_partial_fetch_error_salvages_earlier_pages(self, mock_session_cls):
+        session = mock_session_cls.return_value
+        session.get.side_effect = [
+            _mock_response({'data': [{'citingPaper': _s2_paper(1)}], 'next': 1}),
+            _mock_response({}, raise_for_status=HTTPError('429 Too Many Requests')),
+        ]
+
+        with self.assertRaises(PartialFetchError) as ctx:
+            fetch_semantic_scholar_papers('10.1016/j.patter.2022.100543')
+
+        self.assertEqual([p['doi'] for p in ctx.exception.papers], ['10.1234/s2.1'])
+        self.assertIsInstance(ctx.exception.original_exception, HTTPError)

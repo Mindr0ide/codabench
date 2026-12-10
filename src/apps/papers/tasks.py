@@ -59,6 +59,7 @@ def sync_citing_papers(source='openalex', skip_thumbnails=False):
                     paper = Paper.objects.create(doi=doi, **item)
                     created_count += 1
                 else:
+                    item['citation_count'] = max(paper.citation_count or 0, item.get('citation_count') or 0)
                     changed = [k for k, v in item.items() if getattr(paper, k) != v]
                     if changed:
                         for k in changed:
